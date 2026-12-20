@@ -34,8 +34,24 @@ def codes(raw):
     return values
 
 
+def is_authorized_trial(env, day):
+    """Single dispatch only. This isolated test expires at Beijing midnight."""
+    return (
+        day.isoformat() == "2026-12-20"
+        and env.get("GITHUB_REF") == "refs/heads/test/brief-20261220-run3"
+        and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+        and env.get("GITHUB_RUN_NUMBER") == "3"
+        and env.get("GITHUB_RUN_ATTEMPT") == "1"
+        and env.get("BRIEF_MODE") == "full"
+        and not env.get("BRIEF_CODES")
+        and env.get("BRIEF_FORCE") == "true"
+    )
+
+
 def has_slot(env, day):
     """Count runs, even failed ones. Never charge a rerun, late carryover or unknown event."""
+    if is_authorized_trial(env, day):
+        return True
     event = env["GITHUB_EVENT_NAME"]
     if event not in LIMITS or env["GITHUB_RUN_ATTEMPT"] != "1" or env["GITHUB_REF"] != "refs/heads/main":
         return False
@@ -101,6 +117,11 @@ def generate(snapshot, day, env) -> Brief | str:
     tokens_in, tokens_out = usage["input_tokens"], usage["output_tokens"]
     cost = (tokens_in * price_in + tokens_out * price_out) / 1_000_000
     summary = f"Input {tokens_in}, output {tokens_out}, standard estimate USD {cost:.6f} (before cache savings)"
+    details = usage.get("input_tokens_details") or {}
+    reasoning = (usage.get("output_tokens_details") or {}).get("reasoning_tokens")
+    summary += (f" | total {usage.get('total_tokens')} | cached {details.get('cached_tokens')}"
+                f" | reasoning {reasoning} | model {data.get('model')} | tier {data.get('service_tier')}"
+                f" | counted {count} | response {data.get('status')}")
     print(summary)
     if env.get("GITHUB_STEP_SUMMARY"):
         with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as file:
@@ -238,6 +259,8 @@ def main():
 
     env = os.environ
     day = now().date()
+    if not is_authorized_trial(env, day):
+        raise SystemExit("One-time trial not authorized for this run")
     if not env.get("BRIEF_CODES") and env["BRIEF_FORCE"] != "true" and env["TRADING_DAY_CHECK_ENABLED"].lower() == "true":
         if not is_market_open("cn", day):
             print("Closed trading day, skipped.")
@@ -255,13 +278,25 @@ def main():
     if not any(row.get("报价") or row.get("末根日线价格") or row.get("指数（点位/涨跌%）")
                or row.get("上涨/下跌/平盘") for row in snapshot.values() if isinstance(row, dict)):
         reason = "行情源暂不可用，未调用 AI"
-    elif day >= date.fromisoformat(env["BRIEF_FROM"]):
+    elif is_authorized_trial(env, day) or day >= date.fromisoformat(env["BRIEF_FROM"]):
         reason = fetch("Brief generation", lambda: generate(snapshot, day, env), "预算核验或 AI 服务异常")
     result = reason.text if isinstance(reason, Brief) else fallback(snapshot, reason)
     content = f"**{now():%m-%d %H:%M} 北京时间**\n{result}"
+    # The full report stays in the usual artifact. Exclude stock identifiers from diagnostics.
+    with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as report:
+        print("\n\n    Beijing", now().strftime("%m-%d %H:%M"), file=report)
+        for i, line in enumerate(result.splitlines()):
+            note = line.partition("｜")[2] or line
+            for code in stocks:
+                note = note.replace(code, "…")
+                if snapshot[code].get("名称"):
+                    note = note.replace(snapshot[code]["名称"], "…")
+            print(f"    {i}. {note}", file=report)
     Path("reports/brief.md").write_text(content, encoding="utf-8")
     if not NotificationService().send(content, route_type="report"):
         raise RuntimeError("Brief delivery failed")
+    with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as report:
+        print("\nReport notification accepted.", file=report)
 
 
 if __name__ == "__main__":
