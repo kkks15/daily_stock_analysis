@@ -35,7 +35,7 @@ def deploy(monkeypatch):
         data = {"input_tokens": 123}
         if url == brief.OPENAI:
             data = dict(status="completed", usage=dict(input_tokens=123, output_tokens=321),
-                        output=[dict(type="message", content=[dict(type="output_text", text="测试简报")])])
+                        output=[dict(type="message", content=[dict(type="output_text", text="000001|震荡，关注5日线，量能偏弱")])])
         return SimpleNamespace(status_code=200, json=lambda: data)
 
     monkeypatch.setattr(brief, "now", lambda: STAMP)
@@ -50,8 +50,8 @@ def test_budget_and_single_generation(deploy, event, limit):
     env["GITHUB_EVENT_NAME"] = event
     for row in runs:
         row["event"] = event
-    result = brief.generate({}, STAMP.date(), env)
-    assert "测试简报" in result.text and "$0.0138" in result.text
+    result = brief.generate({"000001": {"报价": 10}}, STAMP.date(), env)
+    assert result.text == "000001｜震荡，关注5日线，量能偏弱"
     assert [url for url, _ in calls] == [brief.OPENAI + "/input_tokens", brief.OPENAI]
     request = calls[-1][1]
     assert all(request[k] == v for k, v in calls[0][1].items())
@@ -121,7 +121,8 @@ def test_data_and_routing(deploy, monkeypatch, tmp_path):
     brief.main()
     prompt = calls[1][1]["input"]
     assert "大盘" in prompt and "上证指数" in prompt and all(code in prompt for code in FIVE.split(","))
-    assert '"MA5": 58.0' in prompt and len(sent) == 1 and "测试简报" in sent[0]
+    assert '"MA5": 58.0' in prompt and len(sent) == 1 and "量能偏弱" in sent[0]
+    assert len(sent[0].splitlines()) == 7 and "$" not in sent[0] and "gpt-" not in sent[0]
     monkeypatch.setenv("BRIEF_CODES", "600519")
     brief.main()
     assert "600519" in calls[3][1]["input"] and "大盘" not in calls[3][1]["input"]
@@ -150,3 +151,11 @@ def test_index_fallback_preserves_time_and_rejects_mismatches(monkeypatch):
     bad = row.replace("sh000001", "sz399001").replace("上证指数", "深证成指")
     monkeypatch.setattr(TencentFetcher, "_request_quotes", lambda *a, **kw: row + "\n" + bad)
     assert brief.index_fallback() == {"上证指数（2026-12-18 15:10）": [3000.0, 0.33]}
+
+def test_compact_omissions_untrusted_extras_and_order():
+    data = {"000001": {"名称": "公司甲", "报价": 12}, "000002": {"名称": "公司乙"},
+            "大盘": {"指数（点位/涨跌%）": {"上证指数": [3010, 0.5]}}}
+    text = "总结\n大盘|震荡\n000001|偏弱，关注12元\n000002|强势\n000001|重复\n000003|无关"
+    assert brief.compact(data, text).splitlines() == ["大盘｜震荡", "000001 公司甲｜偏弱，关注12元", "000002 公司乙｜行情不足"]
+    for bad in ["@all", "https://example.test", "长" * 55]:
+        assert bad not in brief.compact(data, "000001|" + bad)
