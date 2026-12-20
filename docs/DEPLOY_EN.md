@@ -450,13 +450,15 @@ git push
 
 ### Schedule Details
 
-Default configuration: **Monday to Friday, 18:00 Beijing Time** auto-execution
+This fork runs on weekdays at **09:20 and 12:00 Beijing time**. GitHub may queue jobs. Reports arrive after analysis, with the trading calendar check enabled by default.
+The workflow starts a temporary local search adapter for Google News RSS and Eastmoney. The adapter uses the SearXNG JSON interface and needs no search keys. Explicit SearXNG URLs take precedence. Tencent is the first daily quote source, with AkShare and Eastmoney as fallbacks. Sina backs up concept rankings. Unavailable fields may be missing, especially before the market opens.
 
-Modify time: Edit cron expression in `.github/workflows/00-daily-analysis.yml`:
+Edit `.github/workflows/00-daily-analysis.yml` to change the UTC schedule.
 
 ```yaml
 schedule:
-  - cron: '0 10 * * 1-5'  # UTC time, +8 = Beijing time
+  - cron: '20 1 * * 1-5'
+  - cron: '0 4 * * 1-5'
 ```
 
 Common cron examples:
