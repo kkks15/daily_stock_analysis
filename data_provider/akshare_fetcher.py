@@ -30,6 +30,7 @@ import os
 import random
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Optional, Dict, Any, List, Tuple
@@ -416,6 +417,58 @@ def _bounded_sector_call(method, **kwargs):
     return _akshare_call_with_timeout(
         method, timeout=_AKSHARE_BOARD_RANKINGS_CALL_TIMEOUT, call_name=method.__name__, **kwargs
     )
+
+
+def _sina_market_snapshot() -> pd.DataFrame:
+    """在外层限时进程内逐页重试，只接收代码不重复的完整行情。"""
+    base = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNode"
+    size = 80
+
+    def read(session, action, **params):
+        for attempt in range(3):
+            try:
+                response = session.get(base + action, params={"node": "hs_a", **params}, timeout=(5, 10))
+                response.raise_for_status()
+                data = response.json()
+                if action == "StockCount":
+                    return int(data)
+                if not isinstance(data, list) or not data:
+                    raise ValueError("Missing Sina quote page")
+                return data
+            except requests.HTTPError as exc:
+                if exc.response.status_code < 500 or attempt == 2:
+                    raise
+            except (requests.Timeout, requests.ConnectionError, ValueError):
+                if attempt == 2:
+                    raise
+            time.sleep(0.5 * (attempt + 1))
+
+    with requests.Session() as session:
+        total = read(session, "StockCount")
+    if not 1 <= total <= 20000:
+        raise ValueError("Invalid Sina stock count")
+
+    def fetch_pages(start):
+        rows = []
+        with requests.Session() as session:
+            for page in range(start, (total + size - 1) // size + 1, 3):
+                batch = read(session, "Data", page=page, num=size, sort="symbol", asc=1,
+                             symbol="", _s_r_a="page")
+                rows.extend(batch)
+        return rows
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        records = [row for batch in pool.map(fetch_pages, (1, 2, 3)) for row in batch]
+    frame = pd.DataFrame(records)
+    if len(frame) != total or frame["symbol"].nunique() != total:
+        raise ValueError("Missing or duplicate Sina stock quotes")
+    columns = {"symbol": "代码", "name": "名称", "trade": "最新价",
+               "settlement": "昨收", "amount": "成交额"}
+    frame = frame[list(columns)].rename(columns=columns)
+    frame["成交额"] = pd.to_numeric(frame["成交额"], errors="coerce")
+    if frame["成交额"].isna().any():
+        raise ValueError("Invalid Sina turnover data")
+    return frame
 
 
 def _sina_concept_quotes() -> pd.DataFrame:
@@ -2132,7 +2185,7 @@ class AkshareFetcher(BaseFetcher):
 
         数据源优先级：
         1. 东财接口 (ak.stock_zh_a_spot_em)
-        2. 新浪接口 (ak.stock_zh_a_spot)
+        2. 新浪 HTTPS 分页接口 (_sina_market_snapshot)
 
         两条路径都发起新行情请求。
         """
@@ -2191,18 +2244,17 @@ class AkshareFetcher(BaseFetcher):
             started_at = time.monotonic()
             logger.info(
                 "[MarketStats] component=market_stats provider=AkshareFetcher "
-                "api=ak.stock_zh_a_spot action=request_start"
+                "api=_sina_market_snapshot action=request_start"
             )
             df = _akshare_call_with_timeout(
-                ak.stock_zh_a_spot,
-                # 新浪串行分页读取全市场，跨境网络下给它独立的有界等待时间。
+                _sina_market_snapshot,
                 timeout=self._market_stats_call_timeout,
-                call_name="ak.stock_zh_a_spot",
+                call_name="_sina_market_snapshot",
             )
             elapsed = time.monotonic() - started_at
             logger.info(
                 "[MarketStats] component=market_stats provider=AkshareFetcher "
-                "api=ak.stock_zh_a_spot action=request_complete elapsed=%.2fs",
+                "api=_sina_market_snapshot action=request_complete elapsed=%.2fs",
                 elapsed,
             )
             if df is not None and not df.empty:
@@ -2211,13 +2263,13 @@ class AkshareFetcher(BaseFetcher):
                     return stats
             logger.warning(
                 "[MarketStats] component=market_stats provider=AkshareFetcher "
-                "api=ak.stock_zh_a_spot action=parse status=empty"
+                "api=_sina_market_snapshot action=parse status=empty"
             )
         except TimeoutError as e:
             elapsed = time.monotonic() - started_at
             logger.error(
                 "[MarketStats] component=market_stats provider=AkshareFetcher "
-                "api=ak.stock_zh_a_spot action=request_timeout elapsed=%.2fs "
+                "api=_sina_market_snapshot action=request_timeout elapsed=%.2fs "
                 "error=%s fallback=none",
                 elapsed,
                 e,
@@ -2225,7 +2277,7 @@ class AkshareFetcher(BaseFetcher):
         except Exception as e:
             logger.error(
                 "[MarketStats] component=market_stats provider=AkshareFetcher "
-                "api=ak.stock_zh_a_spot action=failed error=%s",
+                "api=_sina_market_snapshot action=failed error=%s",
                 e,
             )
 
