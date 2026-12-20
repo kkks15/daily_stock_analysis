@@ -1,10 +1,11 @@
 name: 每日股票分析
 
 on:
-  # 定时触发 - 每天北京时间 18:00 (UTC 10:00)
+  # 北京时间，周一至周五。GitHub 按 UTC 解析。
   schedule:
-    - cron: '0 10 * * 1-5'     # 周一到周五，UTC 10:00 = 北京时间 18:00
-  
+    - cron: '20 1 * * 1-5'    # 09:20
+    - cron: '0 4 * * 1-5'     # 12:00
+
   # 手动触发
   workflow_dispatch:
     inputs:
@@ -38,9 +39,6 @@ jobs:
     timeout-minutes: ${{ fromJSON(vars.ANALYSIS_TIMEOUT_MINUTES || '30') }}
     
     steps:
-      - name: 随机延迟（避免固定时间访问）
-        run: sleep $((RANDOM % 60))  # 随机延迟0-60秒启动
-      
       - name: 检出代码
         uses: actions/checkout@v5
       
@@ -60,6 +58,21 @@ jobs:
         run: |
           mkdir -p data logs reports
       
+      # 独立进程只接收搜索词，不向它传入分析任务的凭据。
+      - name: 启动本机新闻检索
+        id: rss
+        run: |
+          ready="$RUNNER_TEMP/news.url"
+          python scripts/actions_news.py "$ready" > "$RUNNER_TEMP/news.log" 2>&1 &
+          for attempt in {1..25}; do
+            if [ -s "$ready" ]; then
+              echo "url=$(cat "$ready")" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 0.2
+          done
+          echo "::warning::News adapter unavailable. Continuing with configured providers."
+
       - name: 执行股票分析
         env:
           # ==========================================
@@ -362,9 +375,9 @@ jobs:
           SERPAPI_API_KEYS: ${{ secrets.SERPAPI_API_KEYS }}
           MINIMAX_API_KEYS: ${{ secrets.MINIMAX_API_KEYS }}
           BRAVE_API_KEYS: ${{ secrets.BRAVE_API_KEYS }}
-          SEARXNG_BASE_URLS: ${{ vars.SEARXNG_BASE_URLS || secrets.SEARXNG_BASE_URLS }}
+          SEARXNG_BASE_URLS: ${{ vars.SEARXNG_BASE_URLS || secrets.SEARXNG_BASE_URLS || steps.rss.outputs.url }}
           SEARXNG_PUBLIC_INSTANCES_ENABLED: ${{ vars.SEARXNG_PUBLIC_INSTANCES_ENABLED || secrets.SEARXNG_PUBLIC_INSTANCES_ENABLED }}
-          SEARXNG_TIMEOUT_SECONDS: ${{ vars.SEARXNG_TIMEOUT_SECONDS || secrets.SEARXNG_TIMEOUT_SECONDS }}
+          SEARXNG_TIMEOUT_SECONDS: ${{ vars.SEARXNG_TIMEOUT_SECONDS || secrets.SEARXNG_TIMEOUT_SECONDS || '20' }}
           MX_APIKEY: ${{ secrets.MX_APIKEY }}
           MX_PRIORITY: ${{ vars.MX_PRIORITY || secrets.MX_PRIORITY }}
           
@@ -476,6 +489,12 @@ jobs:
           # 系统配置
           # ==========================================
           LOG_LEVEL: INFO
+          TZ: Asia/Shanghai
+          # 日线优先取腾讯，保留 AkShare 和东方财富等后备数据源。
+          TENCENT_PRIORITY: ${{ vars.TENCENT_PRIORITY || '0' }}
+          AKSHARE_PRIORITY: ${{ vars.AKSHARE_PRIORITY || '1' }}
+          EFINANCE_PRIORITY: ${{ vars.EFINANCE_PRIORITY || '2' }}
+          EFINANCE_CALL_TIMEOUT: ${{ vars.EFINANCE_CALL_TIMEOUT || '12' }}
           MAX_WORKERS: ${{ vars.MAX_WORKERS || secrets.MAX_WORKERS || '1' }}
           PER_STOCK_TIMEOUT_SECONDS: ${{ vars.PER_STOCK_TIMEOUT_SECONDS || secrets.PER_STOCK_TIMEOUT_SECONDS }}
           # 筹码分布：默认 false（云端接口不稳定）；需启用时在 Settings → Variables 添加 ENABLE_CHIP_DISTRIBUTION=true
