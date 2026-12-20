@@ -448,6 +448,14 @@ git push
 - Click specific run record to view detailed logs
 - Analysis reports are saved as Artifacts for 30 days
 
+### Optional daily budget for combined briefs
+
+Set the Actions repository variable `ASTRA_BRIEF_FROM` to the first paid date in Beijing (YYYY-MM-DD). The workflow switches immediately to combined briefs and sends quote summaries before this date. Keep `LITELLM_MODEL=openai/gpt-6.3-astra`, `OPENAI_API_KEY` and notification settings. Removing the variable restores per-stock generation without this guard. Applies to new main runs only. Do not rerun older workflow versions or delete today's run history.
+
+- The `STOCK_LIST` variable takes precedence over the secret. Use one to five comma-separated six-digit codes, or `[]` for a market-only scheduled report. Manual `brief_codes` bypasses the trading calendar for a one-off analysis without editing the list.
+- Two scheduled generations per Beijing day at 12,000 input and 5,000 output tokens each, plus two manual generations at 8,000 input and 2,800 output each, including reasoning. At [standard prices](https://developers.openai.com/api/docs/pricing) of USD 8/40 per million input/output tokens this totals at most USD 0.944. Check Actions history and input counts before generation. No generation retries. Usage and estimated costs appear in the run summary.
+- More than two runs of a given type, retries, verification failure, model mismatch and missing prices trigger quote-only summaries. Cancelled, failed and queued runs count. Other projects, older workflow versions, taxes and price changes are excluded. Retain today's history and review the script when prices change.
+
 ### Schedule Details
 
 This fork runs on weekdays at **09:20 and 12:00 Beijing time**. GitHub may queue jobs. Reports arrive after analysis, with the trading calendar check enabled by default.
