@@ -494,13 +494,15 @@ git push
 
 ### 定时说明
 
-默认配置：**周一到周五，北京时间 18:00** 自动执行
+本分支在**周一至周五北京时间 09:20 和 12:00** 触发。GitHub 可能排队，分析完成后才推送。默认保留交易日检查。
+每次运行在本机临时启动兼容 SearXNG JSON 接口的新闻检索服务，读取 Google 新闻 RSS 和东方财富，无需搜索密钥。手动设置的 SearXNG 地址优先。日线优先使用腾讯，保留 AkShare、东方财富等备用源。东财概念排行不可用时尝试新浪。开盘前或接口故障时，部分字段可能缺失。
 
-修改时间：编辑 `.github/workflows/00-daily-analysis.yml` 中的 cron 表达式：
+修改时间可编辑 `.github/workflows/00-daily-analysis.yml`，下列 cron 使用 UTC。
 
 ```yaml
 schedule:
-  - cron: '0 10 * * 1-5'  # UTC 时间，+8 = 北京时间
+  - cron: '20 1 * * 1-5'
+  - cron: '0 4 * * 1-5'
 ```
 
 常用 cron 示例：
