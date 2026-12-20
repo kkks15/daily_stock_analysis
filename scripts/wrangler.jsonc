@@ -1,0 +1,18 @@
+{
+  // Optional Feishu group integration. Commands cannot run until all secrets are set.
+  // From the repository root: npx wrangler deploy --config scripts/wrangler.jsonc
+  // Set each value under Workers > Settings > Variables and Secrets, type Secret:
+  // FEISHU_APP_ID, FEISHU_APP_SECRET, FEISHU_VERIFICATION_TOKEN, FEISHU_ENCRYPT_KEY,
+  // FEISHU_CHAT_ID (oc_...), FEISHU_OWNER_OPEN_ID (ou_... for this app), GH_REPO
+  // (owner/repo), GH_TOKEN (fine-grained, only this repo, Actions + Variables read/write).
+  // Create the Actions variable STOCK_LIST with the current CSV first. Use [] to empty.
+  // Subscribe only to im.message.receive_v1 with im:message.group_at_msg:readonly
+  // and im:message:send_as_bot. Configure an Encrypt Key and use https://<worker>/feishu.
+  // No OpenAI key or outbound webhook belongs in this Worker.
+  "name": "stock-watchlist",
+  "main": "feishu-watchlist.mjs",
+  "compatibility_date": "2025-09-01",
+  "workers_dev": true,
+  "durable_objects": { "bindings": [{ "name": "WATCHLIST", "class_name": "Watchlist" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Watchlist"] }]
+}
