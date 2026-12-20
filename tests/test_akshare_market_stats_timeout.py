@@ -2,13 +2,15 @@
 """Regression tests for AkShare market statistics timeout handling."""
 
 import sys
+from unittest.mock import patch
+import requests
 from types import SimpleNamespace
 
 import pandas as pd
 import pytest
 
 from data_provider import DataFetcherManager
-from data_provider.akshare_fetcher import AkshareFetcher
+from data_provider.akshare_fetcher import AkshareFetcher, _sina_market_snapshot
 from src.market_analyzer import MarketAnalyzer, MarketOverview
 
 
@@ -95,7 +97,7 @@ def test_market_stats_falls_back_to_sina_after_eastmoney_timeout(
 
     assert calls == [
         (eastmoney_api, 9, "ak.stock_zh_a_spot_em"),
-        (sina_api, 9, "ak.stock_zh_a_spot"),
+        (_sina_market_snapshot, 9, "_sina_market_snapshot"),
     ]
     assert stats is not None
     assert stats["total_amount"] == 3.0
@@ -110,7 +112,7 @@ def test_invalid_akshare_quotes_continue_fallback(monkeypatch, sina_has_quotes) 
 
     def get_spot(func, **kwargs):
         calls.append(func)
-        return _market_frame() if func is sina and sina_has_quotes else invalid
+        return _market_frame() if func is _sina_market_snapshot and sina_has_quotes else invalid
 
     monkeypatch.setattr("data_provider.akshare_fetcher._akshare_call_with_timeout", get_spot)
     manager = DataFetcherManager(fetchers=[AkshareFetcher(sleep_min=0, sleep_max=0)])
@@ -121,7 +123,7 @@ def test_invalid_akshare_quotes_continue_fallback(monkeypatch, sina_has_quotes) 
 
     analyzer._get_market_statistics(overview)
 
-    assert calls == [eastmoney, sina]
+    assert calls == [eastmoney, _sina_market_snapshot]
     prompt = analyzer._build_review_prompt(overview, [])
     if sina_has_quotes:
         assert overview.up_count == 1
@@ -160,5 +162,38 @@ def test_market_stats_returns_none_after_both_calls_timeout(monkeypatch) -> None
     assert fetcher.get_market_stats() is None
     assert calls == [
         (eastmoney_api, 5, "ak.stock_zh_a_spot_em"),
-        (sina_api, 5, "ak.stock_zh_a_spot"),
+        (_sina_market_snapshot, 5, "_sina_market_snapshot"),
     ]
+
+
+@pytest.mark.parametrize("invalid", [None, "duplicate", "missing"])
+def test_sina_snapshot_retries_one_page_and_requires_complete_coverage(invalid):
+    attempts = []
+
+    def get(self, url, params, timeout):
+        assert url.startswith("https://")
+        if url.endswith("StockCount"):
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: "81")
+        page = params["page"]
+        attempts.append(page)
+        if page == 2 and attempts.count(page) == 1:
+            raise requests.ReadTimeout()
+        rows = [
+            dict(symbol=f"sz{n:06d}", name="name", trade=11, settlement=10, amount="300")
+            for n in (range(1, 81) if page == 1 else [81])
+        ]
+        if invalid == "duplicate" and page == 2:
+            rows[0]["symbol"] = "sz000001"
+        if invalid == "missing" and page == 1:
+            rows.pop()
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: rows)
+
+    with patch.object(requests.Session, "get", get):
+        if invalid:
+            with pytest.raises(ValueError, match="Missing or duplicate"):
+                _sina_market_snapshot()
+        else:
+            frame = _sina_market_snapshot()
+            assert len(frame) == 81
+            assert frame["成交额"].sum() == 81 * 300
+    assert sorted(attempts) == [1, 2, 2]
