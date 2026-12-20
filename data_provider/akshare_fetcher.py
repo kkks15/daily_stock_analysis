@@ -23,6 +23,7 @@ AkshareFetcher - 主数据源 (Priority 1)
 - 筹码分布：获利比例、平均成本、筹码集中度
 """
 
+import json
 import logging
 import multiprocessing
 import os
@@ -66,7 +67,8 @@ logger = logging.getLogger(__name__)
 SINA_REALTIME_ENDPOINT = "hq.sinajs.cn/list"
 TENCENT_REALTIME_ENDPOINT = "qt.gtimg.cn/q"
 _AKSHARE_HISTORY_CALL_TIMEOUT = 30.0
-_AKSHARE_MARKET_STATS_CALL_TIMEOUT = 30.0
+_AKSHARE_MARKET_STATS_CALL_TIMEOUT = 90.0
+_AKSHARE_EM_STATS_TIMEOUT = 30.0
 _AKSHARE_BOARD_RANKINGS_CALL_TIMEOUT = 8.0
 _AKSHARE_TIMEOUT_PROCESS_JOIN_GRACE = 1.0
 _AKSHARE_TIMEOUT_PROCESS_START_METHOD = "spawn"
@@ -406,6 +408,29 @@ def _terminate_akshare_process(process) -> None:
     if process.is_alive():
         process.kill()
         process.join(_AKSHARE_TIMEOUT_PROCESS_JOIN_GRACE)
+
+
+def _bounded_sector_call(method, **kwargs):
+    if multiprocessing.current_process().daemon:
+        return method(**kwargs)
+    return _akshare_call_with_timeout(
+        method, timeout=_AKSHARE_BOARD_RANKINGS_CALL_TIMEOUT, call_name=method.__name__, **kwargs
+    )
+
+
+def _sina_concept_quotes() -> pd.DataFrame:
+    """新浪概念板块，统一成东财的两列格式，复用现有过滤、去重和排序。"""
+    resp = requests.get("https://money.finance.sina.com.cn/q/view/newFLJK.php",
+                        params={"param": "class"}, timeout=(4, 6))
+    resp.raise_for_status()
+    text = resp.content.decode("gb18030").strip().rstrip(";")
+    boards = json.loads(text[text.index("{"):])
+    rows = []
+    for code, value in boards.items():
+        fields = value.split(",") if isinstance(value, str) else []
+        if len(fields) >= 6 and fields[0] == code and fields[1].strip():
+            rows.append((fields[1], fields[5]))
+    return pd.DataFrame(rows, columns=["板块名称", "涨跌幅"])
 
 
 class AkshareFetcher(BaseFetcher):
@@ -2125,7 +2150,7 @@ class AkshareFetcher(BaseFetcher):
             )
             df = _akshare_call_with_timeout(
                 ak.stock_zh_a_spot_em,
-                timeout=self._market_stats_call_timeout,
+                timeout=min(_AKSHARE_EM_STATS_TIMEOUT, self._market_stats_call_timeout),
                 call_name="ak.stock_zh_a_spot_em",
             )
             elapsed = time.monotonic() - started_at
@@ -2170,6 +2195,7 @@ class AkshareFetcher(BaseFetcher):
             )
             df = _akshare_call_with_timeout(
                 ak.stock_zh_a_spot,
+                # 新浪串行分页读取全市场，跨境网络下给它独立的有界等待时间。
                 timeout=self._market_stats_call_timeout,
                 call_name="ak.stock_zh_a_spot",
             )
@@ -2333,7 +2359,7 @@ class AkshareFetcher(BaseFetcher):
             self._enforce_rate_limit()
 
             logger.info("[API Call] ak.stock_board_industry_name_em() fetching sector rankings...")
-            df = ak.stock_board_industry_name_em()
+            df = _bounded_sector_call(ak.stock_board_industry_name_em)
             if df is not None and not df.empty:
                 change_col = '涨跌幅'
                 name = '板块名称'
@@ -2348,7 +2374,7 @@ class AkshareFetcher(BaseFetcher):
             self._enforce_rate_limit()
 
             logger.info("[API Call] ak.stock_sector_spot() fetching sector rankings (Sina)...")
-            df = ak.stock_sector_spot(indicator='行业')
+            df = _bounded_sector_call(ak.stock_sector_spot, indicator="行业")
             if df is None or df.empty:
                 return None
             change_col = '涨跌幅'
@@ -2363,7 +2389,11 @@ class AkshareFetcher(BaseFetcher):
         """Get the official concept quote rankings."""
         import akshare as ak
 
-        return self._get_board_quote_rankings(ak.stock_board_concept_name_em, n, specific_themes=specific_themes)
+        primary = self._get_board_quote_rankings(ak.stock_board_concept_name_em, n, specific_themes=specific_themes)
+        if primary and any(primary):
+            return primary
+        logger.info("Eastmoney concept quotes unavailable, trying Sina")
+        return self._get_board_quote_rankings(_sina_concept_quotes, n, specific_themes=specific_themes)
 
     def get_board_movers_sample_rankings(self, n: int = 5) -> Optional[Tuple[List[Dict], List[Dict]]]:
         """Rank the board-movers sample used by the screening hotspot view."""
@@ -2382,8 +2412,8 @@ class AkshareFetcher(BaseFetcher):
                 frame = method()
             else:
                 frame = _akshare_call_with_timeout(
-                    method, timeout=_AKSHARE_BOARD_RANKINGS_CALL_TIMEOUT, call_name=method.__name__,
-                    enable_eastmoney_patch=self._enable_eastmoney_patch,
+                    method, timeout=13 if method is _sina_concept_quotes else _AKSHARE_BOARD_RANKINGS_CALL_TIMEOUT,
+                    call_name=method.__name__, enable_eastmoney_patch=self._enable_eastmoney_patch,
                 )
         except Exception as exc:
             logger.warning("[Akshare] Failed to fetch board rankings method=%s: %s", method.__name__, exc)
