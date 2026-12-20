@@ -16,7 +16,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import pandas as pd
 
-from data_provider.akshare_fetcher import AkshareFetcher
+from data_provider.akshare_fetcher import AkshareFetcher, _sina_concept_quotes
 from data_provider.base import DataFetcherManager
 from data_provider.board_rankings import BOARD_MOVERS_SAMPLE_SOURCE
 from src.core.market_profile import CN_PROFILE, JP_PROFILE, US_PROFILE
@@ -326,6 +326,23 @@ class TestPayloadStructuredFields:
         assert payload["summary"]["position_advice"] is None
         assert payload["summary"]["core_conclusion"] is None
 
+    def test_sina_concepts_after_primary_timeout(self, monkeypatch):
+        import akshare as ak
+
+        def fetch(method, **kwargs):
+            if method is ak.stock_board_concept_name_em:
+                raise TimeoutError("primary unavailable")
+            assert method is _sina_concept_quotes
+            return method()
+
+        monkeypatch.setattr("data_provider.akshare_fetcher._akshare_call_with_timeout", fetch)
+        payload = {"gn_a": "gn_a,机器人,4,12,0.3,2.5", "gn_b": "gn_b,玻璃基板,3,7,-0.1,-1.5",
+                   "gn_c": "missing", "gn_d": "gn_d,无行情,1,0,0,--"}
+        with patch("data_provider.akshare_fetcher.requests.get") as get:
+            get.return_value.content = ("var data=" + json.dumps(payload, ensure_ascii=False)).encode("gb18030")
+            result = AkshareFetcher(sleep_min=0, sleep_max=0).get_concept_rankings(1)
+        assert result == ([{"name": "机器人", "change_pct": 2.5}], [{"name": "玻璃基板", "change_pct": -1.5}])
+
     @pytest.mark.parametrize("sample_available", [False, True])
     @pytest.mark.parametrize("concept_timeout", [False, True])
     def test_review_falls_back_when_concept_quotes_are_unusable(self, monkeypatch, sample_available, concept_timeout):
@@ -345,6 +362,8 @@ class TestPayloadStructuredFields:
                 if concept_timeout:
                     raise TimeoutError("concept quotes unavailable")
                 return unusable_rows
+            if method is _sina_concept_quotes:
+                return unusable_rows
             assert method is ak.stock_board_change_em
             return sample if sample_available else unusable_rows
 
@@ -358,7 +377,7 @@ class TestPayloadStructuredFields:
         ma._get_concept_rankings(overview)
         result = ma._run_daily_review_parts()
 
-        assert calls == [ak.stock_board_concept_name_em, ak.stock_board_change_em]
+        assert calls == [ak.stock_board_concept_name_em, _sina_concept_quotes, ak.stock_board_change_em]
         if not sample_available:
             assert not overview.top_concepts and not overview.bottom_concepts
             assert "行业参考" in result.report
