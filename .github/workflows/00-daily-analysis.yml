@@ -18,15 +18,23 @@ on:
           - full          # 完整分析（股票+大盘）
           - market-only   # 仅大盘复盘
           - stocks-only   # 仅股票分析
+      brief_codes:
+        description: '临时分析（合并简报模式，1 至 5 个六位代码，英文逗号分隔，不修改自选股）'
+        required: false
+        type: string
       force_run:
         description: '强制运行（跳过交易日检查）'
         required: false
         default: false
         type: boolean
 
-# 并发控制：同一时间只运行一个分析任务
+permissions:
+  actions: read
+  contents: read
+
+# 临时分析不挤掉定时任务
 concurrency:
-  group: stock-analysis
+  group: stock-analysis${{ inputs.brief_codes && github.run_id || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -470,6 +478,11 @@ jobs:
           # 自选股配置
           # ==========================================
           # 避免直接写入 STOCK_LIST，保留同名 Environment variables 的 runner 环境值。
+          BRIEF_FROM: ${{ vars.ASTRA_BRIEF_FROM }}
+          BRIEF_MODE: ${{ inputs.mode || 'full' }}
+          BRIEF_CODES: ${{ inputs.brief_codes }}
+          BRIEF_FORCE: ${{ inputs.force_run || false }}
+          GH_TOKEN: ${{ github.token }}
           STOCK_LIST_CONFIG: ${{ vars.STOCK_LIST || secrets.STOCK_LIST }}
           MARKET_REVIEW_REGION: ${{ vars.MARKET_REVIEW_REGION || secrets.MARKET_REVIEW_REGION || 'cn' }}
           MARKET_REVIEW_COLOR_SCHEME: ${{ vars.MARKET_REVIEW_COLOR_SCHEME || secrets.MARKET_REVIEW_COLOR_SCHEME || 'green_up' }}
@@ -505,6 +518,16 @@ jobs:
           REALTIME_SOURCE_PRIORITY: ${{ vars.REALTIME_SOURCE_PRIORITY }}
           
         run: |
+          # 合并简报独立执行。任何限额、计数或模型异常都不能回退到逐股付费流程。
+          if [ -n "$BRIEF_FROM" ]; then
+            export STOCK_LIST="${STOCK_LIST_CONFIG:-${STOCK_LIST:-}}"
+            exec python -m scripts.actions_brief
+          fi
+          if [ -n "$BRIEF_CODES" ]; then
+            echo "::error::Temporary analysis requires ASTRA_BRIEF_FROM."
+            exit 1
+          fi
+          unset GH_TOKEN
           # 解析自选股配置：
           # 1. Repository/Environment secrets 或 Repository variables（STOCK_LIST_CONFIG）
           # 2. 同名 Environment variables 注入的 runner 环境变量（STOCK_LIST）
@@ -526,7 +549,7 @@ jobs:
           fi
 
           # 判断运行模式
-          MODE="${{ github.event.inputs.mode || 'full' }}"
+          MODE="$BRIEF_MODE"
           
           echo "=========================================="
           echo "🚀 A股自选股智能分析系统"
