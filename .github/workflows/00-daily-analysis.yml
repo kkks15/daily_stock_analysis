@@ -16,6 +16,7 @@ on:
         type: choice
         options:
           - full          # 完整分析（股票+大盘）
+          - full-ai-only  # 补发完整简报，AI 失败时不再推送行情摘要
           - market-only   # 仅大盘复盘
           - stocks-only   # 仅股票分析
       brief_codes:
@@ -523,7 +524,7 @@ jobs:
             export STOCK_LIST="${STOCK_LIST_CONFIG:-${STOCK_LIST:-}}"
             exec python -m scripts.actions_brief
           fi
-          if [ -n "$BRIEF_CODES" ]; then
+          if [ -n "$BRIEF_CODES" ] || [ "$BRIEF_MODE" = "full-ai-only" ]; then
             echo "::error::Temporary analysis requires ASTRA_BRIEF_FROM."
             exit 1
           fi
